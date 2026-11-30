@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import AsyncIterator
 
 from ..adapters.base import Command
+from ..process_options import hidden_console_options
 from .pty_runner import PtySession, strip_ansi
 
 
@@ -83,6 +84,7 @@ async def stream_lines(
         env=env,
         start_new_session=os.name != "nt",  # own process group on Unix
         limit=16 * 1024 * 1024,
+        **hidden_console_options(),
     )
     tasks: list[asyncio.Task] = []
     try:

@@ -14,6 +14,7 @@ def test_cli_usage_populates_quota_cache(tmp_path, monkeypatch):
             {"window": "5h", "remaining_fraction": 1.0},
         ]},
     ]}}}
+    monkeypatch.setattr(reader.shutil, "which", lambda name: "agy")
     monkeypatch.setattr(reader.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=json.dumps(payload)))
     monkeypatch.setattr(reader, "_agy_refresh_lock", __import__("threading").Lock())
     monkeypatch.setattr(reader, "_schedule_agy_refresh", lambda path: None)
@@ -34,8 +35,26 @@ def test_cli_usage_populates_quota_cache(tmp_path, monkeypatch):
 def test_failed_cli_refresh_preserves_previous_cache(tmp_path, monkeypatch):
     cache = tmp_path / "antigravity_quota_cache.json"
     cache.write_text("previous")
+    monkeypatch.setattr(reader.shutil, "which", lambda name: "agy")
     monkeypatch.setattr(reader.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout='{"status":"ERROR"}'))
     monkeypatch.setattr(reader, "_agy_refresh_lock", __import__("threading").Lock())
+    monkeypatch.setattr(reader, "_agy_next_attempt", 0.0)
+    monkeypatch.setattr(reader.time, "monotonic", lambda: 100.0)
     reader._agy_refresh_lock.acquire()
     reader._refresh_agy_usage(cache)
     assert cache.read_text() == "previous"
+    assert reader._agy_next_attempt == 100.0 + reader._AGY_ERROR_SECONDS
+
+
+def test_schedule_agy_refresh_skips_when_cache_fresh(tmp_path, monkeypatch):
+    import datetime as dt
+
+    cache = tmp_path / "antigravity_quota_cache.json"
+    cache.write_text(json.dumps({"cached_at": dt.datetime.now(dt.timezone.utc).isoformat()}))
+    spawned = []
+    monkeypatch.setattr(reader, "_agy_next_attempt", 0.0)
+    monkeypatch.setattr(reader.time, "monotonic", lambda: 500.0)
+    monkeypatch.setattr(reader.threading, "Thread", lambda *a, **kw: spawned.append(kw))
+    reader._schedule_agy_refresh(cache)
+    assert spawned == []
+    assert reader._agy_next_attempt == 500.0 + reader._AGY_REFRESH_SECONDS

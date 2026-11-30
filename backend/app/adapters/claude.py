@@ -4,6 +4,7 @@ import base64
 import json
 import subprocess
 
+from ..process_options import hidden_console_options
 from .base import (
     AuthStatus,
     CliAdapter,
@@ -183,7 +184,7 @@ def _run(argv: list[str], ctx: RunContext) -> str:
 
     try:
         p = subprocess.run(
-            argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+            argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, **hidden_console_options(),
             env=build_env(ctx, {"CLAUDE_CONFIG_DIR": str(ctx.home / ".claude")} if not ctx.use_host_home else {}),
             cwd=ctx.workdir,
         )  # fmt: skip

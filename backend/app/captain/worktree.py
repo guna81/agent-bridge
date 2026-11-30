@@ -5,6 +5,8 @@ import asyncio
 import shutil
 from pathlib import Path
 
+from ..process_options import hidden_console_options
+
 
 class GitError(RuntimeError):
     """Raised when a git repository or worktree operation fails."""
@@ -17,6 +19,7 @@ async def _run_git(cwd: Path, *args: str, timeout: float = 30.0) -> tuple[int, s
         cwd=str(cwd),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        **hidden_console_options(),
     )
     try:
         out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)

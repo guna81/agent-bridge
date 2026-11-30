@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import urllib.parse
 import urllib.request
 import webbrowser
 
-from PIL import Image, ImageDraw
 import pystray
 
+from app.tray_flyout import TrayFlyout, format_updated_at
+from app.tray_icons import primary_window_remaining, remaining, render_tray_icon
+
 NAMES = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
+SHORT_NAMES = {"codex": "Codex", "claude": "Claude", "antigravity": "Agy"}
 INTERVAL_LABELS = {
     2: "2 seconds (Accurate, consumes battery)",
     5: "5 seconds (Balanced)",
@@ -28,51 +32,24 @@ def request(path, body=None):
     if data is not None:
         headers['Content-Type'] = 'application/json'
     req = urllib.request.Request(BASE + path, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=5) as response:
+    with urllib.request.urlopen(req, timeout=10) as response:
         return json.load(response)
 
 
-def remaining(window):
-    if not isinstance(window, dict) or window.get('used_percent') is None:
-        return None
-    return max(0, min(100, 100 - float(window['used_percent'])))
+def primary_usage(data):
+    provider = (data.get('config') or {}).get('selected_clis', ['antigravity'])[0]
+    windows = (data.get('rate_limits') or {}).get(provider) or {}
+    label, value = primary_window_remaining(windows)
+    return NAMES.get(provider, provider), label, value
 
 
-def usage_icon(data):
-    """Two bars per selected provider; text details remain readable in the menu."""
-    if data.get("config", {}).get("display_mode", "bars") == "compact":
-        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(image)
-        # Match the app mark on a dark rounded tile so it remains visible on
-        # both light and dark system trays.
-        draw.rounded_rectangle((1, 1, 62, 62), radius=18, fill=(16, 17, 20, 255))
-        white = (247, 248, 250, 255)
-        blue = (101, 151, 255, 255)
-        points = [(12, 40), (21, 40), (29, 25), (30, 24), (32, 23),
-                  (34, 24), (35, 25), (43, 40), (52, 40)]
-        draw.line(points, fill=white, width=5, joint="curve")
-        for x, y in (points[0], points[-1]):
-            draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=white)
-        draw.line((26, 40, 38, 40), fill=blue, width=5)
-        for x in (26, 38):
-            draw.ellipse((x - 2, 38, x + 2, 42), fill=blue)
-        return image
-    image = Image.new('RGBA', (64, 64), (20, 29, 43, 255))
-    draw = ImageDraw.Draw(image)
-    selected = data.get('config', {}).get('selected_clis', ['antigravity'])[:2]
-    limits = data.get('rate_limits') or {}
-    height = 64 // max(1, len(selected))
-    for index, name in enumerate(selected):
-        top = index * height
-        draw.text((3, top + 2), {'codex': 'O', 'claude': 'C', 'antigravity': 'G'}.get(name, '?'), fill='white')
-        for row, key in enumerate(('five_hour', 'weekly')):
-            y = top + 6 + row * 10
-            draw.rounded_rectangle((16, y, 61, y + 6), 2, fill=(70, 78, 90))
-            value = remaining((limits.get(name) or {}).get(key))
-            if value is not None and value > 0:
-                color = (53, 201, 139) if value > 30 else (242, 180, 63) if value > 10 else (238, 91, 91)
-                draw.rounded_rectangle((16, y, 16 + int(45 * value / 100), y + 6), 2, fill=color)
-    return image
+def usage_icon(data, *, offline: bool = False):
+    return render_tray_icon(data, offline=offline, size=64)
+
+
+def unicode_bar(value: float, width: int = 8) -> str:
+    filled = round(max(0.0, min(100.0, value)) / 100.0 * width)
+    return '[' + ('█' * filled) + ('░' * (width - filled)) + ']'
 
 
 def detail(window):
@@ -80,25 +57,66 @@ def detail(window):
     if value is None:
         return 'Unavailable'
     reset = window.get('reset_str')
-    return f'{value:.0f}% left' + (f' · resets {reset}' if reset else '')
+    return f'{unicode_bar(value)} {value:.0f}% left' + (f' · resets {reset}' if reset else '')
+
+
+def format_tooltip(data: dict, *, offline: bool = False) -> str:
+    """Build a multi-provider tooltip string fitting within Windows' 127-char limit."""
+    if offline or not data:
+        return 'AgentBridge: gateway unavailable'
+    selected = list((data.get('config') or {}).get('selected_clis') or ['antigravity'])[:2]
+    rate_limits = data.get('rate_limits') or {}
+    parts = []
+    for provider in selected:
+        name = SHORT_NAMES.get(provider, provider)
+        windows = rate_limits.get(provider) or {}
+        five = remaining(windows.get('five_hour'))
+        weekly = remaining(windows.get('weekly'))
+        metrics = []
+        if five is not None:
+            metrics.append(f'5h {five:.0f}%')
+        if weekly is not None:
+            metrics.append(f'Wk {weekly:.0f}%')
+        parts.append(f"{name}: {' · '.join(metrics)}" if metrics else f'{name}: unavailable')
+    text = ' | '.join(parts) if parts else 'AgentBridge'
+    return text[:124] + '...' if len(text) > 127 else text
 
 
 class Tray:
     def __init__(self):
         self.data = {}
+        self.offline = False
         self.stopped = threading.Event()
         self.refresh_event = threading.Event()
         self.indicator_enabled = True
         self.last_notif_id = 0
         self._notifs_primed = False
+        self.flyout = TrayFlyout(
+            on_select_cli=self.select,
+            on_select_interval=self.select_interval,
+            on_refresh=self.update,
+            on_open_dashboard=self.open_dashboard,
+            on_open_captain=self.open_captain,
+            on_quit=self.quit,
+        )
         self.icon = pystray.Icon('AgentBridge', usage_icon({}), 'AgentBridge')
+
+    def open_dashboard(self):
+        webbrowser.open(BASE + '/#admin_token=' + urllib.parse.quote(TOKEN, safe=''))
+
+    def open_captain(self):
+        webbrowser.open(BASE + '/#admin_token=' + urllib.parse.quote(TOKEN, safe='') + '&tab=captain')
+
+    def toggle_flyout(self, *_args):
+        self.flyout.toggle(self.data, offline=self.offline)
 
     def update(self):
         try:
             self.data = request('/admin/status-bar')
+            self.offline = False
             self.indicator_enabled = self.data.get('config', {}).get('indicator_enabled', True)
             self.icon.icon = usage_icon(self.data)
-            self.icon.title = 'AgentBridge: remaining usage (top: 5h, bottom: weekly)'
+            self.icon.title = format_tooltip(self.data)
             notifs = (self.data.get('captain') or {}).get('notifications') or []
             if not self._notifs_primed:
                 self.last_notif_id = max((n.get('id', 0) for n in notifs), default=0)
@@ -114,7 +132,10 @@ class Tray:
                             pass
         except Exception:
             self.data = {}
-            self.icon.title = 'AgentBridge: gateway unavailable'
+            self.offline = True
+            self.icon.icon = usage_icon({}, offline=True)
+            self.icon.title = format_tooltip({}, offline=True)
+        self.flyout.update_data(self.data, offline=self.offline)
         self.icon.menu = self.menu()
         self.icon.update_menu()
         self.icon.visible = self.indicator_enabled
@@ -137,18 +158,29 @@ class Tray:
             request('/admin/status-bar/config', {'refresh_interval_seconds': seconds})
         finally:
             self.refresh_event.set()
+            self.update()
 
     def menu(self):
         selected = self.data.get('config', {}).get('selected_clis', ['antigravity'])
         limits = self.data.get('rate_limits') or {}
-        items = []
+        items = [pystray.MenuItem('Show usage popup', self.toggle_flyout, default=True), pystray.Menu.SEPARATOR]
         if not self.data:
             items.append(pystray.MenuItem('Gateway unavailable', None, enabled=False))
-        for name, label in NAMES.items():
+        for name in dict.fromkeys([*selected, *NAMES]):
+            label = NAMES[name]
             windows = limits.get(name) or {}
-            items += [pystray.MenuItem(label, None, enabled=False),
-                      pystray.MenuItem('  5-hour: ' + detail(windows.get('five_hour')), None, enabled=False),
+            items.append(pystray.MenuItem(label, None, enabled=False))
+            updated = format_updated_at(windows.get('updated_at'))
+            err = windows.get('refresh_error')
+            if updated or err:
+                prefix = 'Stale · ' if windows.get('is_stale') else ''
+                status = f'  {prefix}Updated {updated}' if updated else ''
+                if err:
+                    status = f'{status} · {err}' if status else f'  {err}'
+                items.append(pystray.MenuItem(status, None, enabled=False))
+            items += [pystray.MenuItem('  5-hour: ' + detail(windows.get('five_hour')), None, enabled=False),
                       pystray.MenuItem('  Weekly: ' + detail(windows.get('weekly')), None, enabled=False)]
+
         def action(name):
             return lambda icon, item: self.select(name)
 
@@ -156,6 +188,7 @@ class Tray:
                     checked=lambda item, n=name: n in self.data.get('config', {}).get('selected_clis', ['antigravity']),
                     enabled=(name in selected and len(selected) > 1) or (name not in selected and len(selected) < 2))
                    for name, label in NAMES.items()]
+
         def interval_action(seconds):
             return lambda icon, item: self.select_interval(seconds)
 
@@ -168,13 +201,14 @@ class Tray:
         cap_label = f'Open Captain ({cap_active} active)' if cap_active else 'Open Captain'
         items.extend([pystray.Menu.SEPARATOR, pystray.MenuItem('Providers in tray (up to 2)', pystray.Menu(*choices)),
                       pystray.MenuItem('Refresh interval', pystray.Menu(*interval_choices)),
-                      pystray.MenuItem(cap_label, lambda: webbrowser.open(BASE + '/#admin_token=' + urllib.parse.quote(TOKEN, safe='') + '&tab=captain')),
-                      pystray.MenuItem('Open dashboard', lambda: webbrowser.open(BASE + '/#admin_token=' + urllib.parse.quote(TOKEN, safe=''))),
+                      pystray.MenuItem(cap_label, lambda: self.open_captain()),
+                      pystray.MenuItem('Open dashboard', lambda: self.open_dashboard()),
                       pystray.MenuItem('Refresh', lambda: self.update()),
                       pystray.MenuItem('Quit tray', self.quit)])
         return pystray.Menu(*items)
 
     def quit(self):
+        self.flyout.close()
         self.stopped.set()
         self.refresh_event.set()
         self.icon.stop()

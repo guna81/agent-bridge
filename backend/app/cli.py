@@ -114,7 +114,7 @@ def state():
 
 
 def healthy(port, token):
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/admin/status-bar", headers={"Authorization": f"Bearer {token}"})
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/admin/status-bar/config", headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(request, timeout=2) as response:
             return response.status == 200
