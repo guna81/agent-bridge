@@ -4,11 +4,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import threading
 import time
 import urllib.request
+
+from .process_options import hidden_console_options
 
 
 def _codex_window(key: str, used, reset) -> dict:
@@ -234,17 +237,37 @@ def get_claude_rate_limits(custom_path: str | None = None) -> dict | None:
     return None
 
 
+_AGY_REFRESH_SECONDS = 120
+_AGY_ERROR_SECONDS = 300
 _agy_refresh_lock = threading.Lock()
-_agy_last_attempt = 0.0
+_agy_next_attempt = 0.0
+
+
+def _agy_cache_is_fresh(cache_path: Path, max_age_seconds: int = _AGY_REFRESH_SECONDS) -> bool:
+    """Return True when the persisted Antigravity quota cache is newer than `max_age_seconds`."""
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        cached_at = cached.get("cached_at")
+        if not cached_at:
+            return False
+        stamp = dt.datetime.fromisoformat(str(cached_at).replace("Z", "+00:00")).timestamp()
+        return (time.time() - stamp) < max_age_seconds
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def _refresh_agy_usage(cache_path: Path) -> None:
     """Refresh asynchronously: /usage is a local CLI command, not a model request."""
+    global _agy_next_attempt
+    delay = _AGY_ERROR_SECONDS
     try:
+        binary = shutil.which("agy")
+        if not binary:
+            return
         env = {name: os.environ[name] for name in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "USERPROFILE") if name in os.environ}
         result = subprocess.run(
-            ["agy", "-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True, env=env,
+            [binary, "-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True, env=env, **hidden_console_options(),
         )
         payload = json.loads(result.stdout)
         if payload.get("status") != "SUCCESS" or payload.get("command", {}).get("name") != "usage":
@@ -272,19 +295,29 @@ def _refresh_agy_usage(cache_path: Path) -> None:
                                     "plan_name": None, "tier_id": None,
                                     "cached_at": dt.datetime.now(dt.timezone.utc).isoformat()}), encoding="utf-8")
         os.replace(temp, cache_path)
+        delay = _AGY_REFRESH_SECONDS
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
         pass
     finally:
+        _agy_next_attempt = time.monotonic() + delay
         _agy_refresh_lock.release()
 
 
 def _schedule_agy_refresh(cache_path: Path) -> None:
-    global _agy_last_attempt
+    global _agy_next_attempt
     now = time.monotonic()
-    if now - _agy_last_attempt < 60 or not _agy_refresh_lock.acquire(blocking=False):
+    if now < _agy_next_attempt:
         return
-    _agy_last_attempt = now
-    threading.Thread(target=_refresh_agy_usage, args=(cache_path,), daemon=True).start()
+    if _agy_next_attempt == 0.0 and _agy_cache_is_fresh(cache_path):
+        _agy_next_attempt = now + _AGY_REFRESH_SECONDS
+        return
+    if not _agy_refresh_lock.acquire(blocking=False):
+        return
+    try:
+        threading.Thread(target=_refresh_agy_usage, args=(cache_path,), daemon=True).start()
+    except Exception:
+        _agy_refresh_lock.release()
+        raise
 
 
 def get_antigravity_rate_limits() -> dict | None:

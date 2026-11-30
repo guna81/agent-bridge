@@ -13,6 +13,7 @@ from .adapters.codex import CodexAdapter
 from .adapters.base import RunContext, resolve_binary
 from .db import session_scope
 from .models import Provider
+from .process_options import hidden_console_options
 from .runner.env import build_env, host_home
 from .runner.workdir import fresh_workdir
 
@@ -51,8 +52,11 @@ async def discover_models(p: Provider) -> list[str]:
 
 
 async def _request_models(binary: str, env: dict[str, str], cwd: Path) -> list[str]:
-    status = await asyncio.create_subprocess_exec(binary, "login", "status", cwd=str(cwd), env=env,
-                                                  stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    status = await asyncio.create_subprocess_exec(
+        binary, "login", "status", cwd=str(cwd), env=env,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        **hidden_console_options(),
+    )
     try:
         if await status.wait() != 0:
             raise DiscoveryError("Codex is not logged in; existing models were retained.")
@@ -61,9 +65,12 @@ async def _request_models(binary: str, env: dict[str, str], cwd: Path) -> list[s
             with contextlib.suppress(ProcessLookupError):
                 status.kill()
             await status.wait()
-    proc = await asyncio.create_subprocess_exec(binary, "app-server", "--stdio", cwd=str(cwd), env=env,
-                                                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.DEVNULL, limit=1024 * 1024)
+    proc = await asyncio.create_subprocess_exec(
+        binary, "app-server", "--stdio", cwd=str(cwd), env=env,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, limit=1024 * 1024,
+        **hidden_console_options(),
+    )
     assert proc.stdin and proc.stdout
 
     async def send(message: dict) -> None:

@@ -21,7 +21,7 @@ The indicator is enabled by default. On **Status indicator** in the web dashboar
 
 Changes reach the indicator on its next poll; hiding it does not stop the gateway or usage tracking. If you started with `--no-tray`, restart without that option to use the indicator. Install and sign in to the relevant agent CLIs separately; available usage data and reset times depend on the provider and platform.
 
-- **Usage bars:** the top bar represents the 5-hour window and the lower bar represents the weekly window. Both show remaining capacity, so they shrink as usage increases. Select up to two providers.
+- **Usage bars:** on macOS, the top bar represents the 5-hour window and the lower bar represents the weekly window. On Windows and Linux, the tray icon shows colored provider dots alongside stacked 5-hour and weekly remaining-capacity bars (for up to two selected providers). Hover for percentages and left-click on Windows (or open the tray menu) for all providers, reset times, and controls.
   
   ![Usage bars style](assets/status-bar-bars.png)
 

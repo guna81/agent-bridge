@@ -11,6 +11,8 @@ import tempfile
 import threading
 import time
 
+from .process_options import hidden_console_options
+
 REFRESH_SECONDS = 120
 ERROR_SECONDS = 300
 _ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "APPDATA",
@@ -36,8 +38,11 @@ def _binary() -> str | None:
 def _request_rate_limits(binary: str) -> dict:
     env = {name: os.environ[name] for name in _ENV_KEYS if name in os.environ}
     with tempfile.TemporaryDirectory() as cwd:
-        proc = subprocess.Popen([binary, "app-server", "--stdio"], cwd=cwd, env=env, text=True,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            [binary, "app-server", "--stdio"], cwd=cwd, env=env, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            **hidden_console_options(),
+        )
         watchdog = threading.Timer(20, proc.kill)
         watchdog.start()
         try:

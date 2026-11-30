@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 
+from ..process_options import hidden_console_options
 from .base import (
     AuthStatus,
     CliAdapter,
@@ -135,7 +136,7 @@ def _run(argv: list[str], ctx: RunContext, env: dict[str, str]) -> str:
     from ..runner.env import build_env
 
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=build_env(ctx, env), cwd=ctx.workdir)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=build_env(ctx, env), cwd=ctx.workdir, **hidden_console_options())
         text = (p.stdout + p.stderr).strip()
         return text.splitlines()[0] if text else ""
     except Exception as e:  # noqa: BLE001
