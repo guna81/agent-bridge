@@ -35,7 +35,7 @@ Settings are saved in `backend/data/status_bar_config.json` under the data direc
 | **Usage bars** | Top bar = 5-hour window, bottom bar = weekly window. Both show *remaining* capacity, so they shrink as usage grows. Up to two providers. | ![Usage bars style](../assets/status-bar-bars.png) |
 | **Compact icon** | The AgentBridge mark. Click it to see usage and reset times. | ![Compact icon style](../assets/status-bar-compact.png) |
 
-Click the indicator for details, provider selection, dashboard access and refresh. The Windows and Linux tray uses compact graphics with percentages in its menu; an always-visible desktop widget isn't available.
+Click the indicator for details, provider selection, dashboard access and refresh. On Windows and Linux, the tray icon displays colored provider dots alongside stacked 5-hour and weekly remaining-capacity bars (for up to two selected providers); left-clicking on Windows opens a quick usage flyout popup, while right-clicking opens the full menu. An always-visible desktop widget isn't available.
 
 A missing value means *unavailable*, not zero. See [Subscription usage](subscription-usage.md).
 
@@ -51,7 +51,7 @@ A missing value means *unavailable*, not zero. See [Subscription usage](subscrip
 
 === "Windows"
 
-    Uses the system tray. Log: `~/.agentbridge/tray.log`.
+    Uses the system tray with colored provider dots, 5-hour/weekly bars, and an on-click usage flyout popup. Log: `~/.agentbridge/tray.log`.
 
 If the helper fails to start the gateway keeps running. Run `agentbridge start` again to restart a missing helper without restarting the gateway.
 
